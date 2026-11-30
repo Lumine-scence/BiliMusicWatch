@@ -1,0 +1,15 @@
+# 构建产物
+app/out/
+
+# 依赖（按 README 说明自行准备）
+sdk/
+app/libs/*.jar
+
+# 签名密钥
+keys/
+*.jks
+*.keystore
+
+# 系统
+.DS_Store
+*.log

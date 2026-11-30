@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.bilimusic"
+    android:versionCode="10100"
+    android:versionName="1.1.0">
+
+    <uses-sdk android:minSdkVersion="19" android:targetSdkVersion="29" />
+
+    <uses-feature android:name="android.hardware.type.watch" android:required="false" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <application
+        android:label="BiliMusic"
+        android:icon="@drawable/ic_launcher"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
+        android:hardwareAccelerated="true"
+        android:usesCleartextTraffic="true">
+
+        <activity android:name=".ui.SplashActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity android:name=".ui.HomeActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout" android:exported="false" />
+        <activity android:name=".ui.LoginActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout" android:exported="false" />
+        <activity android:name=".ui.PlayerActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout" android:exported="false" />
+        <activity android:name=".ui.FavFolderActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout" android:exported="false" />
+        <activity android:name=".ui.FavItemsActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout" android:exported="false" />
+        <activity android:name=".ui.SearchActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout" android:exported="false" />
+        <activity android:name=".ui.LyricSearchActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout" android:exported="false" />
+        <activity android:name=".ui.AiLogActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout" android:exported="false" />
+        <activity android:name=".ui.ConfigQrActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout" android:exported="false" />
+        <activity android:name=".ui.MetaActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout" android:exported="false" />
+        <activity android:name=".ui.CacheActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout" android:exported="false" />
+        <activity android:name=".ui.SettingsActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout" android:exported="false" />
+        <service
+            android:name=".player.MediaSessionService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <!-- 媒体按键入口：耳机线控 / 通知栏按钮 / App 被回收后的唤醒 -->
+        <receiver
+            android:name=".player.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+                <action android:name="io.github.bilimusic.MEDIA_CMD" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>
