@@ -1,4 +1,4 @@
-# BiliMusic
+# BiliMusicWatch
 
 Wear OS / Android 手表上的音乐播放器，音源来自 Bilibili。
 
