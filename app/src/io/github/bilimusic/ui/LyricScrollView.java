@@ -40,6 +40,10 @@ public class LyricScrollView extends View {
     }
 
     private final List<LyricLine> lines = new ArrayList<LyricLine>();
+    /** 裁切后的文本缓存：index -> 已适配宽度的字符串 */
+    private final java.util.HashMap<Integer, String> truncCache =
+            new java.util.HashMap<Integer, String>();
+    private int cachedWidth = 0;
     private final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
@@ -81,7 +85,28 @@ public class LyricScrollView extends View {
 
     public void setEmptyHint(String s) { emptyHint = s; invalidate(); }
 
+    /**
+     * 切歌时调用：轻量清空，不重建缓存，只标记"加载中"。
+     * 比 setLines(null) 少一次 HashMap.clear + 一次 invalidate。
+     */
+    public void showLoadingHint() {
+        if (lines.isEmpty() && emptyHint.length() > 0) return;
+        lines.clear();
+        emptyHint = "歌词加载中…";
+        current = -1;
+        scrollY = 0;
+        following = true;
+        flinging = false;
+        if (scroller != null) scroller.forceFinished(true);
+        invalidate();
+    }
+
     public void setLines(List<LyricLine> l) {
+        // 已经是空且传入也是空 → 无需任何处理
+        if ((l == null || l.isEmpty()) && lines.isEmpty()) {
+            return;
+        }
+        truncCache.clear();
         lines.clear();
         if (l != null) lines.addAll(l);
         current = -1;
@@ -262,7 +287,6 @@ public class LyricScrollView extends View {
     }
 
     @Override protected void onDraw(Canvas canvas) {
-        canvas.drawColor(Color.TRANSPARENT);
         if (lines.isEmpty()) {
             if (emptyHint.length() > 0) {
                 paint.setTextSize(getHeight() * 0.075f);
@@ -299,17 +323,31 @@ public class LyricScrollView extends View {
             int c = isJudge ? Color.WHITE : 0x00FFFFFF;
             paint.setColor((c & 0x00FFFFFF) | (((int) (alpha * 255)) << 24));
             paint.setFakeBoldText(isJudge);
-            String t = lines.get(i).text;
-            float maxW = getWidth() * 0.86f;
-            if (paint.measureText(t) > maxW) {
-                int n = t.length();
-                while (n > 1 && paint.measureText(t.substring(0, n) + "…") > maxW) n--;
-                t = t.substring(0, n) + "…";
-            }
+            String t = getTruncated(i, getWidth() * 0.86f);
             canvas.drawText(t, getWidth() / 2f, y + size * 0.35f, paint);
         }
 
         drawJudgeLine(canvas);
+    }
+
+    /** 取裁切后的文本（带缓存，宽度变化时失效） */
+    private String getTruncated(int idx, float maxW) {
+        int w = getWidth();
+        if (w != cachedWidth) {
+            truncCache.clear();
+            cachedWidth = w;
+        }
+        String cached = truncCache.get(idx);
+        if (cached != null) return cached;
+        String t = lines.get(idx).text;
+        if (t == null) t = "";
+        if (paint.measureText(t) > maxW) {
+            int n = t.length();
+            while (n > 1 && paint.measureText(t.substring(0, n) + "…") > maxW) n--;
+            t = t.substring(0, n) + "…";
+        }
+        truncCache.put(idx, t);
+        return t;
     }
 
     /** 判定线：一条细横线 + 两端小点，提示"这一行" */

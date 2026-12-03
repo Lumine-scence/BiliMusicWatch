@@ -49,6 +49,7 @@ public class Prefetcher {
 
     public synchronized void start() {
         if (running) return;
+        // 若上次线程已自然退出，worker 引用要清掉才能重启
         running = true;
         worker = new Thread(new Runnable() {
             @Override public void run() { loop(); }
@@ -108,7 +109,12 @@ public class Prefetcher {
                 } catch (Exception ignored) {}
                 sleep(600);   // 每首之间留间隔，别把带宽吃干
             }
-            if (!didWork) sleep(5000);
+            if (!didWork) {
+                // 队列里已经没有待缓存的歌 → 线程退出，不再空转耗电。
+                // 下次 addToQueue / setQueue 会重新 start()。
+                running = false;
+                break;
+            }
         }
     }
 

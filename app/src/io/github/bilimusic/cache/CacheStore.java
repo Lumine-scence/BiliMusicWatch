@@ -410,10 +410,26 @@ public class CacheStore {
 
     /** 读本地封面；没有返回 null */
     public android.graphics.Bitmap loadCover(String bvid) {
+        return loadCover(bvid, 0);
+    }
+
+    /** 按目标尺寸采样加载封面（0 = 原尺寸） */
+    public android.graphics.Bitmap loadCover(String bvid, int targetPx) {
         File c = coverFile(bvid);
         if (!c.exists() || c.length() <= 512) return null;
         try {
-            return android.graphics.BitmapFactory.decodeFile(c.getAbsolutePath());
+            android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
+            if (targetPx > 0) {
+                opts.inJustDecodeBounds = true;
+                android.graphics.BitmapFactory.decodeFile(c.getAbsolutePath(), opts);
+                int maxDim = Math.max(opts.outWidth, opts.outHeight);
+                int sample = 1;
+                while (maxDim / sample > targetPx * 2) sample *= 2;
+                opts.inJustDecodeBounds = false;
+                opts.inSampleSize = sample;
+                opts.inPreferredConfig = android.graphics.Bitmap.Config.RGB_565;
+            }
+            return android.graphics.BitmapFactory.decodeFile(c.getAbsolutePath(), opts);
         } catch (Exception e) {
             return null;
         }

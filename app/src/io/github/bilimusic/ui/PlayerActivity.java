@@ -64,6 +64,9 @@ public class PlayerActivity extends BaseActivity
     private boolean edgeStart = false;
     /** 本次触摸是否落在进度条上（是则不做切页判定） */
     private boolean onSeekBar = false;
+    /** 队列内容变了但面板未显示，标记待刷新 */
+    private boolean queueDirty = false;
+    private String lastSavedBvid = "";
     private int mode = MODE_MAIN;
     private float downX, downY;
     private long downTime;
@@ -615,7 +618,7 @@ public class PlayerActivity extends BaseActivity
             }
         }
         if (m == MODE_QUEUE) {
-            refreshQueue();
+            if (queueDirty) refreshQueue();
             scrollQueueToCurrent(true);
         }
     }
@@ -635,6 +638,7 @@ public class PlayerActivity extends BaseActivity
 
     private void refreshQueue() {
         if (queuePane == null) return;
+        queueDirty = false;
         // 标题、计数、提示、回当前、空提示共 5 个固定子视图。
         while (queuePane.getChildCount() > 5) queuePane.removeViewAt(5);
         List<Track> q = svc.snapshot();
@@ -769,7 +773,10 @@ public class PlayerActivity extends BaseActivity
     /** 队列内容变化（加歌/删歌）：只刷队列列表，不碰播放状态 */
     @Override public void onQueueChanged() {
         runOnUiThread(new Runnable() {
-            @Override public void run() { refreshQueue(); }
+            @Override public void run() {
+                queueDirty = true;
+                if (mode == MODE_QUEUE) refreshQueue();
+            }
         });
     }
 
@@ -839,7 +846,8 @@ public class PlayerActivity extends BaseActivity
                     coverLoadingUrl = "";
                     lyricScroll.setLines(null);
                     lyricScroll.setEmptyHint("暂无歌词");
-                    refreshQueue();
+                    queueDirty = true;
+                    if (mode == MODE_QUEUE) refreshQueue();
                     return;
                 }
                 titleTv.setText(cur.title == null ? "" : cur.title);
@@ -851,12 +859,26 @@ public class PlayerActivity extends BaseActivity
                     lyricLineTv.setText("");
                     loadCover(cur);
                     loadLyricsFor(cur);
+                    // 队列面板未显示时不重建列表，切歌更流畅
+                    queueDirty = true;
                 } else if (cache != null && cache.hasSub(cur.bvid) && !svc.hasLyrics()) {
                     // 冷启动恢复：同一曲目但歌词还没加载
                     loadLyricsFor(cur);
                 }
-                refreshQueue();
-                Prefs.put(PlayerActivity.this, "last_bvid", cur.bvid);
+                // 队列面板可见时才刷新列表，否则只打标记
+                if (mode == MODE_QUEUE) refreshQueue();
+                else queueDirty = true;
+
+                // last_bvid 只用于恢复，异步写，避免主线程 IO
+                final String bvid = cur.bvid;
+                if (!bvid.equals(lastSavedBvid)) {
+                    lastSavedBvid = bvid;
+                    new Thread(new Runnable() {
+                        @Override public void run() {
+                            Prefs.put(PlayerActivity.this, "last_bvid", bvid);
+                        }
+                    }, "save-last").start();
+                }
             }
         });
     }
@@ -871,16 +893,25 @@ public class PlayerActivity extends BaseActivity
         });
     }
 
+    private int lastShownSec = -1;
+
     @Override public void onProgress(final int pos, final int dur) {
-        runOnUiThread(new Runnable() {
-            @Override public void run() {
-                arc.setProgress(dur > 0 ? (float) pos / dur : 0f);
-                if (seekBar != null) seekBar.setProgress(pos, dur);
-                timeTv.setText(fmt(pos) + " / " + fmt(dur));
-                // 歌词页可见时驱动自动跟随（5 秒无操作回到跟随）
-                if (mode == MODE_LYRIC && lyricScroll != null) lyricScroll.tick();
-            }
-        });
+        // 主界面不可见时完全跳过 UI 更新（省电）
+        if (mode != MODE_MAIN && mode != MODE_LYRIC) return;
+        // 同一秒内不重复刷新文字，只更新进度条
+        final int sec = pos / 1000;
+        final boolean textChanged = sec != lastShownSec;
+        lastShownSec = sec;
+
+        if (textChanged) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    timeTv.setText(fmt(pos) + " / " + fmt(dur));
+                }
+            });
+        }
+        if (seekBar != null) seekBar.setProgress(pos, dur);
+        if (mode == MODE_LYRIC && lyricScroll != null) lyricScroll.tick();
     }
 
     @Override public void onError(final String msg) {
@@ -926,7 +957,7 @@ public class PlayerActivity extends BaseActivity
 
         // 2) 磁盘缓存（离线可用）
         if (cache != null) {
-            Bitmap disk = cache.loadCover(bvid);
+            Bitmap disk = cache.loadCover(bvid, dp(240));
             if (disk != null) {
                 synchronized (coverCache) { coverCache.put(bvid, disk); }
                 setCoverToViews(disk);
@@ -953,8 +984,29 @@ public class PlayerActivity extends BaseActivity
                     c.setRequestProperty("User-Agent", BiliApi.UA);
                     c.setRequestProperty("Referer", "https://www.bilibili.com/");
                     InputStream in = c.getInputStream();
-                    bm = BitmapFactory.decodeStream(in);
+                    // 按显示尺寸采样解码，避免加载 1080p 原图浪费内存
+                    BitmapFactory.Options opts = new BitmapFactory.Options();
+                    opts.inJustDecodeBounds = true;
+                    BitmapFactory.decodeStream(in, null, opts);
                     in.close();
+
+                    int target = dp(240);   // 最大显示尺寸
+                    int sample = 1;
+                    int maxDim = Math.max(opts.outWidth, opts.outHeight);
+                    while (maxDim / sample > target * 2) sample *= 2;
+
+                    java.net.HttpURLConnection c2 = (java.net.HttpURLConnection)
+                            new URL(url).openConnection();
+                    c2.setConnectTimeout(10000);
+                    c2.setReadTimeout(10000);
+                    c2.setRequestProperty("User-Agent", BiliApi.UA);
+                    c2.setRequestProperty("Referer", "https://www.bilibili.com/");
+                    InputStream in2 = c2.getInputStream();
+                    BitmapFactory.Options opts2 = new BitmapFactory.Options();
+                    opts2.inSampleSize = sample;
+                    opts2.inPreferredConfig = Bitmap.Config.RGB_565;   // 省一半内存
+                    bm = BitmapFactory.decodeStream(in2, null, opts2);
+                    in2.close();
                 } catch (Exception ignored) {}
 
                 // 3) 下载成功 → 落盘，下次离线直接读
@@ -1017,7 +1069,8 @@ public class PlayerActivity extends BaseActivity
         }
         ccLyrics = null;
         usingNetease = false;
-        lyricScroll.setLines(null);
+        // 用轻量提示代替清空重建：避免切歌瞬间的视图抖动
+        lyricScroll.showLoadingHint();
         final int requestId = ++lyricRequestId;
         final String lyricBvid = t.bvid;
         new Thread(new Runnable() {

@@ -76,11 +76,13 @@ public class PlaybackService {
     private final java.util.ArrayList<Integer> randomHistory = new java.util.ArrayList<Integer>();
     private int randomCursor = -1;
     private static final int RANDOM_HISTORY_MAX = 200;
+    /** 进度回调间隔：500ms 对 UI 够用，1000ms 更省电 */
+    private static final long TICK_MS = 800;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (released) return;
             pollProgress();
-            ui.postDelayed(this, 500);
+            ui.postDelayed(this, TICK_MS);
         }
     };
 
@@ -199,10 +201,17 @@ public class PlaybackService {
     public void removeListener(Listener l) { listeners.remove(l); }
 
     private void fireState() {
-        for (Listener l : new ArrayList<Listener>(listeners)) l.onStateChanged(isPlaying(), preparing);
+        boolean p = isPlaying();
+        if (headset != null) headset.setPlaying(p);
+        for (int i = listeners.size() - 1; i >= 0; i--) {
+            if (i < listeners.size()) listeners.get(i).onStateChanged(p, preparing);
+        }
     }
     private void fireTrack() {
-        for (Listener l : new ArrayList<Listener>(listeners)) l.onTrackChanged(current());
+        Track cur = current();
+        for (int i = listeners.size() - 1; i >= 0; i--) {
+            if (i < listeners.size()) listeners.get(i).onTrackChanged(cur);
+        }
     }
     private void fireError(String s) {
         for (Listener l : new ArrayList<Listener>(listeners)) l.onError(s);
@@ -336,7 +345,7 @@ public class PlaybackService {
         // 否则说明是用户手动选的新歌，追加为新分支。
         if (playMode == MODE_RANDOM) syncHistoryForIndex(i);
         lastLyricIdx = -1;
-        lyrics = new ArrayList<LyricLine>();
+        if (lyrics != null) lyrics.clear();
         fireTrack();
         if (prefetcher != null) { prefetcher.setQueue(queue); prefetcher.setCurrent(t.bvid); }
         persistQueue();
@@ -453,10 +462,37 @@ public class PlaybackService {
 
     // ------------------------------------------------------------ 队列操作
 
-    /** 把当前队列+位置写盘，供冷启动恢复 */
+    /** 写盘任务串行执行，避免多次切歌并发写文件 */
+    private final java.util.concurrent.ExecutorService ioExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor(new java.util.concurrent.ThreadFactory() {
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "persist-queue");
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
+    private volatile boolean persistPending = false;
+
+    /**
+     * 把当前队列+位置写盘，供冷启动恢复。
+     * 切歌路径上会频繁调用，必须异步，否则 JSON 序列化 + 文件写会卡主线程。
+     */
     private void persistQueue() {
-        if (cache != null) cache.saveQueue(queue, index);
-        if (ctxRef != null) io.github.bilimusic.util.Prefs.putLong(ctxRef, "play_mode", playMode);
+        if (cache == null) return;
+        if (persistPending) return;   // 已有任务在排队，合并
+        persistPending = true;
+        final java.util.List<Track> snapshot = new ArrayList<Track>(queue);
+        final int idx = index;
+        final int mode = playMode;
+        ioExecutor.execute(new Runnable() {
+            @Override public void run() {
+                persistPending = false;
+                try { cache.saveQueue(snapshot, idx); } catch (Exception ignored) {}
+                if (ctxRef != null) {
+                    io.github.bilimusic.util.Prefs.putLong(ctxRef, "play_mode", mode);
+                }
+            }
+        });
     }
 
     /** 冷启动恢复队列（不自动播放，只恢复列表与当前位置） */
@@ -713,14 +749,25 @@ public class PlaybackService {
     public int duration() { return durMs; }
     public int position() { return posMs; }
 
+    private int lastNotifiedPos = -1;
+
     private void pollProgress() {
         try {
-            if (mp.isPlaying()) {
-                posMs = mp.getCurrentPosition();
-                durMs = mp.getDuration();
-                for (Listener l : new ArrayList<Listener>(listeners)) l.onProgress(posMs, durMs);
-                updateLyric();
+            if (!mp.isPlaying()) return;
+            int newPos = mp.getCurrentPosition();
+            int newDur = mp.getDuration();
+            // 位置没变（暂停/缓冲）就不必通知 UI
+            if (newPos == lastNotifiedPos && newDur == durMs) return;
+            lastNotifiedPos = newPos;
+            posMs = newPos;
+            durMs = newDur;
+
+            // 避免每次分配 ArrayList：直接倒序遍历
+            for (int i = listeners.size() - 1; i >= 0; i--) {
+                if (i >= listeners.size()) continue;
+                listeners.get(i).onProgress(posMs, durMs);
             }
+            updateLyric();
         } catch (Exception ignored) {}
     }
 
@@ -737,10 +784,18 @@ public class PlaybackService {
     public int lyricIndex() { return lastLyricIdx; }
 
     private void updateLyric() {
-        if (lyrics.isEmpty()) return;
-        int idx = -1;
-        for (int i = 0; i < lyrics.size(); i++) {
-            if (lyrics.get(i).timeMs <= posMs + 120) idx = i; else break;
+        if (lyrics == null || lyrics.isEmpty()) return;
+        // 二分查找：歌词行数多时比线性扫描快很多
+        int lo = 0, hi = lyrics.size() - 1, idx = -1;
+        int target = posMs + 120;
+        while (lo <= hi) {
+            int mid = (lo + hi) >>> 1;
+            if (lyrics.get(mid).timeMs <= target) {
+                idx = mid;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
         }
         if (idx != lastLyricIdx) {
             lastLyricIdx = idx;

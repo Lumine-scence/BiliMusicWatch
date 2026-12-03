@@ -68,7 +68,11 @@ public class HeadsetGate {
     private android.os.Handler pollHandler;
     private Runnable pollTask;
     /** 轮询间隔：广播在部分 ROM 上不触发，靠这个兜底 */
-    private static final long POLL_MS = 3000;
+    /** 播放中轮询间隔（断连要快速响应） */
+    private static final long POLL_PLAYING_MS = 3000;
+    /** 暂停时轮询间隔（省电） */
+    private static final long POLL_IDLE_MS = 15000;
+    private volatile boolean playing = false;
 
     public void start() {
         if (registered) return;
@@ -87,7 +91,10 @@ public class HeadsetGate {
         refresh();
     }
 
-    /** 定时轮询耳机状态（广播不可靠时的兜底） */
+    /** 通知当前是否在播放，用于调整轮询频率 */
+    public void setPlaying(boolean p) { playing = p; }
+
+    /** 定时轮询耳机状态（广播不可靠时的兜底，按播放状态自适应频率） */
     private void startPolling() {
         if (pollHandler != null) return;
         pollHandler = new android.os.Handler(android.os.Looper.getMainLooper());
@@ -95,14 +102,15 @@ public class HeadsetGate {
             @Override public void run() {
                 if (!registered) return;
                 try {
-                    // 只在播放中才需要频繁检测
-                    boolean active = listener != null;
-                    if (active) refresh();
+                    refresh();
                 } catch (Exception ignored) {}
-                if (pollHandler != null) pollHandler.postDelayed(this, POLL_MS);
+                if (pollHandler != null) {
+                    long delay = playing ? POLL_PLAYING_MS : POLL_IDLE_MS;
+                    pollHandler.postDelayed(this, delay);
+                }
             }
         };
-        pollHandler.postDelayed(pollTask, POLL_MS);
+        pollHandler.postDelayed(pollTask, POLL_PLAYING_MS);
     }
 
     private void stopPolling() {
