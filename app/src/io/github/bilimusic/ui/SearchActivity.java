@@ -41,10 +41,13 @@ public class SearchActivity extends BaseActivity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final List<Track> tracks = new ArrayList<Track>();
     private int searchSeq = 0;
+    private boolean lastFromCache = false;
+    private io.github.bilimusic.cache.CacheStore cache;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         BiliApi.cookie = Prefs.getCookie(this);
+        cache = io.github.bilimusic.cache.CacheStore.get(this);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -183,45 +186,78 @@ public class SearchActivity extends BaseActivity {
         Prefs.put(this, "last_search", kw);
         hideKeyboard();
         final int seq = ++searchSeq;
-        statusTv.setText("搜索中…");
         resultBox.removeAllViews();
+
+        final boolean online = io.github.bilimusic.util.Net.online(this);
+        statusTv.setText(online ? "搜索中…" : "离线搜索本地缓存…");
 
         new Thread(new Runnable() {
             @Override public void run() {
                 List<Track> out = new ArrayList<Track>();
                 String err = null;
-                try {
-                    List<BiliApi.VideoItem> items = BiliApi.search(kw, 1);
-                    for (BiliApi.VideoItem v : items) {
-                        out.add(Track.of(SearchActivity.this, v.bvid, v.title, v.author, v.cover, v.duration));
+                boolean fromCache = false;
+
+                // 1) 离线 → 直接搜本地缓存
+                if (!online) {
+                    try {
+                        out = cache.searchCached(kw);
+                        fromCache = true;
+                    } catch (Exception e) {
+                        err = e.getMessage();
                     }
-                } catch (Exception e) {
-                    err = e.getMessage();
+                } else {
+                    // 2) 在线 → 搜 B站
+                    try {
+                        List<BiliApi.VideoItem> items = BiliApi.search(kw, 1);
+                        for (BiliApi.VideoItem v : items) {
+                            out.add(Track.of(SearchActivity.this, v.bvid, v.title,
+                                    v.author, v.cover, v.duration));
+                        }
+                    } catch (Exception e) {
+                        err = e.getMessage();
+                    }
+                    // 3) 在线但搜不到/失败 → 回退本地缓存
+                    if (out.isEmpty()) {
+                        try {
+                            List<Track> local = cache.searchCached(kw);
+                            if (!local.isEmpty()) {
+                                out = local;
+                                fromCache = true;
+                                err = null;
+                            }
+                        } catch (Exception ignored) {}
+                    }
                 }
+
                 final List<Track> f = out;
                 final String e2 = err;
+                final boolean cached = fromCache;
                 ui.post(new Runnable() {
                     @Override public void run() {
-                        // 关键词已改过，丢弃旧结果
                         if (seq != searchSeq) return;
-                        render(f, e2);
+                        lastFromCache = cached;
+                        render(f, e2, cached);
                     }
                 });
             }
         }).start();
     }
 
-    private void render(List<Track> ts, String err) {
+    private void render(List<Track> ts, String err, boolean fromCache) {
         tracks.clear();
         tracks.addAll(ts);
         resultBox.removeAllViews();
 
         if (ts.isEmpty()) {
             statusTv.setText(err != null ? ("失败：" + err) : "无结果");
-            showTip(err != null ? "搜索失败\n" + err : "没有找到相关音轨\n换个关键词试试");
+            String tip = err != null ? ("搜索失败\n" + err)
+                    : (io.github.bilimusic.util.Net.online(this)
+                        ? "没有找到相关音轨\n换个关键词试试"
+                        : "本地缓存里没有匹配\n联网后再试");
+            showTip(tip);
             return;
         }
-        updateStatus(ts.size());
+        updateStatus(ts.size(), fromCache);
 
         for (int i = 0; i < ts.size(); i++) {
             final Track tr = ts.get(i);
@@ -273,9 +309,14 @@ public class SearchActivity extends BaseActivity {
 
     /** 状态栏：结果数 + 当前队列数（可点进播放页） */
     private void updateStatus(int resultCount) {
+        updateStatus(resultCount, false);
+    }
+
+    private void updateStatus(int resultCount, boolean fromCache) {
         int qn = PlaybackService.get().queue().size();
-        String s = resultCount + " 个结果 · 单击插播下一首 / 长按仅插入";
-        if (qn > 0) s += "（队列 " + qn + " 首，点此查看）";
+        String src = fromCache ? "本地缓存" : "B站";
+        String s = resultCount + " 个结果（" + src + "）· 单击插播 / 长按仅插入";
+        if (qn > 0) s += "（队列 " + qn + " 首）";
         statusTv.setText(s);
     }
 
@@ -292,7 +333,7 @@ public class SearchActivity extends BaseActivity {
         int newIdx = svc.insertAfterCurrent(one);
         svc.playIndex(newIdx);
         Toast.makeText(this, "正在播放：" + shortTitle(tr.title), Toast.LENGTH_SHORT).show();
-        updateStatus(tracks.size());
+        updateStatus(tracks.size(), lastFromCache);
         startActivity(new Intent(this, PlayerActivity.class));
     }
 
@@ -309,7 +350,7 @@ public class SearchActivity extends BaseActivity {
         Toast.makeText(this,
                 "已插入到当前播放之后（共 " + svc.queue().size() + " 首）",
                 Toast.LENGTH_SHORT).show();
-        updateStatus(tracks.size());
+        updateStatus(tracks.size(), lastFromCache);
     }
 
     private String shortTitle(String s) {

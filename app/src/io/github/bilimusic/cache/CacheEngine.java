@@ -154,6 +154,12 @@ public class CacheEngine {
                     ok = download(t.bvid, url);
                     if (ok) {
                         store.saveMeta(t.bvid, t.title, t.artist, t.cover, t.durationSec, t.cid);
+                        // 顺带缓存封面，离线时播放页也能显示
+                        try {
+                            if (!store.hasCover(t.bvid) && t.cover != null && t.cover.length() > 0) {
+                                store.downloadCover(t.bvid, t.cover);
+                            }
+                        } catch (Exception ignored) {}
                         try {
                             if (!store.hasSub(t.bvid)) {
                                 List<BiliApi.SubtitleItem> subs =

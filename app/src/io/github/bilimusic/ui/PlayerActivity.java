@@ -62,6 +62,8 @@ public class PlayerActivity extends BaseActivity
     private io.github.bilimusic.cache.CacheStore cache;
     private int pendingDeleteIdx = -1;
     private boolean edgeStart = false;
+    /** 本次触摸是否落在进度条上（是则不做切页判定） */
+    private boolean onSeekBar = false;
     private int mode = MODE_MAIN;
     private float downX, downY;
     private long downTime;
@@ -82,6 +84,8 @@ public class PlayerActivity extends BaseActivity
         svc = PlaybackService.get();
         svc.attach(this);
         cache = io.github.bilimusic.cache.CacheStore.get(this);
+        theme = PlayerTheme.clamp((int) io.github.bilimusic.util.Prefs
+                .getLong(this, PlayerTheme.PREF_KEY, PlayerTheme.CLASSIC));
         buildUi();
         svc.addListener(this);
         onTrackChanged(svc.current());
@@ -115,87 +119,119 @@ public class PlayerActivity extends BaseActivity
         arc.setColor(0xFFFB7299);
         root.addView(arc, new FrameLayout.LayoutParams(-1, -1));
 
-        // ---- 主面板：手表小屏优先，主播放按钮和上下首都是大触控区 ----
+        // ---- 主面板：按样例重排 ----
+        // 布局：左上歌名歌手 → 中央圆形封面（两侧上一首/下一首）→ 可拖进度条 → 单句歌词
         mainPane = new LinearLayout(this);
         mainPane.setOrientation(LinearLayout.VERTICAL);
         mainPane.setGravity(Gravity.CENTER_HORIZONTAL);
-        // 底部留 60dp 给播放顺序/队列图标，避免时间文字被压住；
-        // 左右保持 16dp，标题靠自身 padding 避让角落按钮。
-        mainPane.setPadding(dp(16), dp(20), dp(16), dp(60));
+        mainPane.setPadding(dp(14), dp(14), dp(14), dp(56));
+
+        // ---- 左上角：歌名 + 歌手（左对齐，和样例一致）----
+        LinearLayout titleBox = new LinearLayout(this);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        titleBox.setGravity(Gravity.START);
 
         titleTv = new TextView(this);
         titleTv.setTextColor(Color.WHITE);
-        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
         titleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        titleTv.setGravity(Gravity.CENTER);
-        titleTv.setMaxLines(2);
+        titleTv.setGravity(Gravity.START);
+        titleTv.setMaxLines(1);
         titleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        titleTv.setPadding(dp(38), 0, dp(38), 0);
-        titleTv.setLineSpacing(0, 0.92f);
-        mainPane.addView(titleTv, new LinearLayout.LayoutParams(-1, -2));
+        titleTv.setPadding(dp(42), 0, dp(42), 0);   // 避开左上返回 / 右上主页
+        titleBox.addView(titleTv, new LinearLayout.LayoutParams(-1, -2));
 
         artistTv = new TextView(this);
-        artistTv.setTextColor(0xB3FFFFFF);
-        artistTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        artistTv.setGravity(Gravity.CENTER);
+        artistTv.setTextColor(0x99FFFFFF);
+        artistTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        artistTv.setGravity(Gravity.START);
         artistTv.setMaxLines(1);
-        artistTv.setPadding(dp(38), 0, dp(38), 0);
         artistTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        artistTv.setPadding(dp(42), 0, dp(42), 0);
         LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(-1, -2);
-        ap.topMargin = dp(4);
-        mainPane.addView(artistTv, ap);
+        ap.topMargin = dp(2);
+        titleBox.addView(artistTv, ap);
 
-        // 主控制区：三个图标不小，实际可点范围比图形大得多。
-        LinearLayout ctrl = new LinearLayout(this);
-        ctrl.setOrientation(LinearLayout.HORIZONTAL);
-        ctrl.setGravity(Gravity.CENTER);
-        prevBtn = new IconButton(this); prevBtn.setType(IconButton.PREV);
+        mainPane.addView(titleBox, new LinearLayout.LayoutParams(-1, -2));
+
+        // ---- 中央：上一首 | 圆形封面（内含播放/暂停） | 下一首 ----
+        centerRow = new LinearLayout(this);
+        centerRow.setOrientation(LinearLayout.HORIZONTAL);
+        centerRow.setGravity(Gravity.CENTER);
+
+        prevBtn = new IconButton(this);
+        prevBtn.setType(IconButton.PREV);
         prevBtn.setContentDescription("上一首");
-        playBtn = new IconButton(this); playBtn.setType(IconButton.PLAY);
-        playBtn.setContentDescription("播放或暂停");
-        nextBtn = new IconButton(this); nextBtn.setType(IconButton.NEXT);
-        nextBtn.setContentDescription("下一首");
-        ctrl.addView(prevBtn, new LinearLayout.LayoutParams(dp(44), dp(48)));
-        LinearLayout.LayoutParams bigLp = new LinearLayout.LayoutParams(dp(62), dp(62));
-        bigLp.leftMargin = dp(12); bigLp.rightMargin = dp(12);
-        ctrl.addView(playBtn, bigLp);
-        ctrl.addView(nextBtn, new LinearLayout.LayoutParams(dp(44), dp(48)));
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
-        clp.topMargin = dp(12);
-        mainPane.addView(ctrl, clp);
+        centerRow.addView(prevBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
-        // 耳机状态提示：没连蓝牙耳机时明确告诉用户为什么不出声
+        // 圆形封面容器：封面 + 中间播放按钮叠加
+        coverWrap = new FrameLayout(this);
+        circleCover = new CircleCoverView(this);
+        coverWrap.addView(circleCover, new FrameLayout.LayoutParams(-1, -1));
+
+        playBtn = new IconButton(this);
+        playBtn.setType(IconButton.PLAY);
+        playBtn.setContentDescription("播放或暂停");
+        FrameLayout.LayoutParams playLp = new FrameLayout.LayoutParams(dp(40), dp(40));
+        playLp.gravity = Gravity.CENTER;
+        coverWrap.addView(playBtn, playLp);
+
+        LinearLayout.LayoutParams coverLp = new LinearLayout.LayoutParams(dp(104), dp(104));
+        coverLp.leftMargin = dp(10);
+        coverLp.rightMargin = dp(10);
+        centerRow.addView(coverWrap, coverLp);
+
+        nextBtn = new IconButton(this);
+        nextBtn.setType(IconButton.NEXT);
+        nextBtn.setContentDescription("下一首");
+        centerRow.addView(nextBtn, new LinearLayout.LayoutParams(dp(48), dp(48)));
+
+        LinearLayout.LayoutParams centerLp = new LinearLayout.LayoutParams(-1, -2);
+        centerLp.topMargin = dp(10);
+        mainPane.addView(centerRow, centerLp);
+
+        // ---- 可拖动进度条 ----
+        seekBar = new SeekBarView(this);
+        seekBar.setListener(new SeekBarView.Listener() {
+            @Override public void onSeek(int ms) { svc.seek(ms); }
+        });
+        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(-1, dp(30));
+        seekLp.topMargin = dp(14);
+        seekLp.leftMargin = dp(4);
+        seekLp.rightMargin = dp(4);
+        mainPane.addView(seekBar, seekLp);
+
+        // 时间：进度条下方一行小字
+        timeTv = new TextView(this);
+        timeTv.setTextColor(0x77FFFFFF);
+        timeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9);
+        timeTv.setGravity(Gravity.CENTER);
+        timeTv.setText("00:00 / 00:00");
+        mainPane.addView(timeTv, new LinearLayout.LayoutParams(-1, -2));
+
+        // 耳机状态提示
         headsetTv = new TextView(this);
         headsetTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
         headsetTv.setGravity(Gravity.CENTER);
-        headsetTv.setPadding(dp(10), dp(4), dp(10), dp(4));
+        headsetTv.setPadding(dp(10), dp(3), dp(10), dp(3));
         headsetTv.setVisibility(View.GONE);
         LinearLayout.LayoutParams hlp2 = new LinearLayout.LayoutParams(-1, -2);
-        hlp2.topMargin = dp(6);
+        hlp2.topMargin = dp(4);
         mainPane.addView(headsetTv, hlp2);
 
-        // 底部单行歌词保留，但限制为一行，不挤走播放键和时间。
+        // ---- 单句歌词（保留原有功能）----
         lyricLineTv = new TextView(this);
         lyricLineTv.setTextColor(0xE6FFFFFF);
-        lyricLineTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        lyricLineTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         lyricLineTv.setGravity(Gravity.CENTER);
-        lyricLineTv.setMaxLines(1);
+        lyricLineTv.setMaxLines(2);
         lyricLineTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, -2);
-        llp.topMargin = dp(10);
+        llp.topMargin = dp(8);
+        llp.leftMargin = dp(8);
+        llp.rightMargin = dp(8);
         mainPane.addView(lyricLineTv, llp);
 
-        timeTv = new TextView(this);
-        timeTv.setTextColor(0x99FFFFFF);
-        timeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
-        timeTv.setGravity(Gravity.CENTER);
-        timeTv.setText("00:00 / 00:00");
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-1, -2);
-        tlp.topMargin = dp(3);
-        mainPane.addView(timeTv, tlp);
-
-        // 上下空出放主页/队列/播放顺序的角落，主内容不跟图标打架。
-        mainPane.setGravity(Gravity.CENTER);
         root.addView(mainPane, new FrameLayout.LayoutParams(-1, -1));
 
         // ---- 歌词面板（底层加遮罩，避免封面太亮看不清字）----
@@ -330,6 +366,9 @@ public class PlayerActivity extends BaseActivity
         qlp.rightMargin = dp(10);
         root.addView(queueBtn, qlp);
 
+        applyTheme();
+        fitToScreen();
+
         setContentView(root);
 
         // ---- 事件 ----
@@ -339,6 +378,9 @@ public class PlayerActivity extends BaseActivity
                 if (mode != MODE_MAIN) setMode(MODE_MAIN);
                 else finish();
             }
+        });
+        homeBtn.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override public boolean onLongClick(View v) { switchTheme(); return true; }
         });
         homeBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
@@ -370,6 +412,134 @@ public class PlayerActivity extends BaseActivity
         syncOrderIcon();
     }
 
+    /**
+     * 按当前风格调整视觉参数。
+     *
+     * 三套风格共用同一套控件树，只改：
+     *   - 封面是否显示、透明度
+     *   - 圆弧是否显示
+     *   - 主面板排版密度（间距、字号）
+     *   - 歌词区高度
+     * 这样切换时不用重建 Activity，状态不丢。
+     */
+    private void applyTheme() {
+        boolean showCover = theme != PlayerTheme.MINIMAL;
+        boolean showArc = theme == PlayerTheme.CLASSIC;
+
+        if (coverBg != null) coverBg.setVisibility(showCover ? View.VISIBLE : View.GONE);
+        if (circleCover != null) circleCover.setVisibility(showCover ? View.VISIBLE : View.GONE);
+        // 已改为可拖动进度条，圆弧不再需要（保留代码但不显示）
+        if (arc != null) arc.setVisibility(View.GONE);
+
+        switch (theme) {
+            case PlayerTheme.MINIMAL:
+                if (mainPane != null) mainPane.setPadding(dp(20), dp(18), dp(20), dp(54));
+                if (titleTv != null) titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+                if (lyricLineTv != null) lyricLineTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                break;
+            case PlayerTheme.CARD:
+                if (coverBg != null) coverBg.setAlpha(0.45f);
+                if (mainPane != null) mainPane.setPadding(dp(12), dp(12), dp(12), dp(54));
+                if (titleTv != null) titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                if (lyricLineTv != null) lyricLineTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                break;
+            case PlayerTheme.CLASSIC:
+            default:
+                if (coverBg != null) coverBg.setAlpha(1f);
+                if (mainPane != null) mainPane.setPadding(dp(14), dp(14), dp(14), dp(56));
+                if (titleTv != null) titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+                if (lyricLineTv != null) lyricLineTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                break;
+        }
+    }
+
+    /**
+     * 按屏幕高度自适应压缩。
+     * 小屏（≤300dp）缩封面、歌词收成 1 行，保证不溢出。
+     */
+    private void fitToScreen() {
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int hdp = (int) (dm.heightPixels / dm.density);
+        int wdp = (int) (dm.widthPixels / dm.density);
+        int shortSide = Math.min(hdp, wdp);
+
+        // ---- 按短边分档，圆屏方屏都适用 ----
+        int coverDp, lyricLines, bottomPad, titleSp, artistSp, lyricSp, seekH;
+        if (shortSide <= 280) {
+            coverDp = 74;  lyricLines = 1; bottomPad = 44;
+            titleSp = 15;  artistSp = 10; lyricSp = 11; seekH = 26;
+        } else if (shortSide <= 310) {
+            coverDp = 84;  lyricLines = 1; bottomPad = 46;
+            titleSp = 16;  artistSp = 11; lyricSp = 12; seekH = 28;
+        } else if (shortSide <= 340) {
+            coverDp = 94;  lyricLines = 2; bottomPad = 50;
+            titleSp = 17;  artistSp = 12; lyricSp = 12; seekH = 30;
+        } else if (shortSide <= 380) {
+            coverDp = 106; lyricLines = 2; bottomPad = 54;
+            titleSp = 18;  artistSp = 12; lyricSp = 13; seekH = 32;
+        } else {
+            coverDp = 120; lyricLines = 2; bottomPad = 58;
+            titleSp = 19;  artistSp = 13; lyricSp = 14; seekH = 34;
+        }
+
+        // 横向：中央行 = 上一首 + 封面 + 下一首，必须放得下
+        int sideBtnDp = Math.max(40, Math.min(52, coverDp / 2 + 4));
+        int rowWidth = sideBtnDp * 2 + coverDp + 20;   // 20 = 封面左右边距
+        int availWidth = wdp - 28;                     // 主面板左右 padding
+        if (rowWidth > availWidth) {
+            // 压缩封面保证不溢出
+            coverDp = Math.max(64, availWidth - sideBtnDp * 2 - 20);
+        }
+
+        // 应用
+        if (coverWrap != null) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) coverWrap.getLayoutParams();
+            lp.width = dp(coverDp);
+            lp.height = dp(coverDp);
+            coverWrap.setLayoutParams(lp);
+        }
+        if (prevBtn != null) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) prevBtn.getLayoutParams();
+            lp.width = dp(sideBtnDp);
+            lp.height = dp(sideBtnDp);
+            prevBtn.setLayoutParams(lp);
+        }
+        if (nextBtn != null) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) nextBtn.getLayoutParams();
+            lp.width = dp(sideBtnDp);
+            lp.height = dp(sideBtnDp);
+            nextBtn.setLayoutParams(lp);
+        }
+        if (seekBar != null) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) seekBar.getLayoutParams();
+            lp.height = dp(seekH);
+            seekBar.setLayoutParams(lp);
+        }
+        if (lyricLineTv != null) {
+            lyricLineTv.setMaxLines(lyricLines);
+            lyricLineTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, lyricSp);
+        }
+        if (titleTv != null) titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, titleSp);
+        if (artistTv != null) artistTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, artistSp);
+        if (mainPane != null) {
+            mainPane.setPadding(dp(14), dp(12), dp(14), dp(bottomPad));
+        }
+        // 进度条左右也留一点，圆点不被裁
+        if (seekBar != null) {
+            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) seekBar.getLayoutParams();
+            lp.leftMargin = dp(2);
+            lp.rightMargin = dp(2);
+        }
+    }
+
+    /** 切换播放页风格（设置页或长按主页图标触发） */
+    public void switchTheme() {
+        theme = PlayerTheme.next(theme);
+        io.github.bilimusic.util.Prefs.putLong(this, PlayerTheme.PREF_KEY, theme);
+        applyTheme();
+        Toast.makeText(this, "播放页样式：" + PlayerTheme.name(theme), Toast.LENGTH_SHORT).show();
+    }
+
     /** 手势：右划→完整歌词页；左划→队列；下滑/再右划→回主界面 */
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
         // 左边缘右划 = 退出（交给 BaseActivity），不参与左右切页
@@ -388,8 +558,13 @@ public class PlayerActivity extends BaseActivity
             case MotionEvent.ACTION_DOWN:
                 downX = e.getX(); downY = e.getY();
                 downTime = System.currentTimeMillis();
+                onSeekBar = hitSeekBar(e.getX(), e.getY());
                 return super.dispatchTouchEvent(e);
             case MotionEvent.ACTION_UP: {
+                if (onSeekBar) {
+                    onSeekBar = false;
+                    break;      // 进度条拖动/点击，不参与切页
+                }
                 float dx = e.getX() - downX, dy = e.getY() - downY;
                 long dt = System.currentTimeMillis() - downTime;
                 int th = dp(22);
@@ -429,7 +604,8 @@ public class PlayerActivity extends BaseActivity
         lyricScroll.setVisibility(m == MODE_LYRIC ? View.VISIBLE : View.GONE);
         if (lyricBg != null) lyricBg.setVisibility(m == MODE_LYRIC ? View.VISIBLE : View.GONE);
         if (queueScroll != null) queueScroll.setVisibility(m == MODE_QUEUE ? View.VISIBLE : View.GONE);
-        arc.setVisibility(m == MODE_MAIN ? View.VISIBLE : View.GONE);
+        // 圆弧已废弃（改用可拖动进度条）
+        if (arc != null) arc.setVisibility(View.GONE);
         if (neteaseBtn != null) neteaseBtn.setVisibility(m == MODE_LYRIC ? View.VISIBLE : View.GONE);
         if (m == MODE_LYRIC) {
             lyricScroll.setCurrentIndex(svc.lyricIndex());
@@ -699,6 +875,7 @@ public class PlayerActivity extends BaseActivity
         runOnUiThread(new Runnable() {
             @Override public void run() {
                 arc.setProgress(dur > 0 ? (float) pos / dur : 0f);
+                if (seekBar != null) seekBar.setProgress(pos, dur);
                 timeTv.setText(fmt(pos) + " / " + fmt(dur));
                 // 歌词页可见时驱动自动跟随（5 秒无操作回到跟随）
                 if (mode == MODE_LYRIC && lyricScroll != null) lyricScroll.tick();
@@ -733,19 +910,38 @@ public class PlayerActivity extends BaseActivity
     // ------------------------------------------------------------ 封面 / 歌词
 
     private String currentBvid;
+    private int theme = PlayerTheme.CLASSIC;
+    private CircleCoverView circleCover;
+    private SeekBarView seekBar;
+    private FrameLayout coverWrap;
+    private LinearLayout centerRow;
 
     private void loadCover(final Track t) {
-        if (t == null || t.bvid == null) { coverBg.setCover(null); return; }
+        if (t == null || t.bvid == null) { setCoverToViews(null); return; }
+        final String bvid = t.bvid;
+
+        // 1) 内存缓存
+        Bitmap hit = coverCache.get(bvid);
+        if (hit != null) { setCoverToViews(hit); coverLoadingUrl = t.cover; return; }
+
+        // 2) 磁盘缓存（离线可用）
+        if (cache != null) {
+            Bitmap disk = cache.loadCover(bvid);
+            if (disk != null) {
+                synchronized (coverCache) { coverCache.put(bvid, disk); }
+                setCoverToViews(disk);
+                coverLoadingUrl = t.cover;
+                return;
+            }
+        }
+
         if (t.cover == null || t.cover.length() == 0) {
-            coverBg.setCover(null);
+            setCoverToViews(null);
             coverLoadingUrl = "";
             return;
         }
-        Bitmap hit = coverCache.get(t.bvid);
-        if (hit != null) { coverBg.setCover(hit); coverLoadingUrl = t.cover; return; }
 
         coverLoadingUrl = t.cover;
-        final String bvid = t.bvid;
         final String url = t.cover.startsWith("//") ? "https:" + t.cover : t.cover;
         new Thread(new Runnable() {
             @Override public void run() {
@@ -760,19 +956,55 @@ public class PlayerActivity extends BaseActivity
                     bm = BitmapFactory.decodeStream(in);
                     in.close();
                 } catch (Exception ignored) {}
+
+                // 3) 下载成功 → 落盘，下次离线直接读
+                if (bm != null && cache != null) {
+                    try { cache.downloadCover(bvid, url); } catch (Exception ignored) {}
+                }
+
                 final Bitmap result = bm;
                 if (result != null) synchronized (coverCache) { coverCache.put(bvid, result); }
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
-                        // 加载期间已经切歌 → 丢弃，避免封面串台
                         Track cur = svc.current();
                         if (result != null && cur != null && bvid.equals(cur.bvid)) {
-                            coverBg.setCover(result);
+                            setCoverToViews(result);
                         }
                     }
                 });
             }
         }).start();
+    }
+
+    /**
+     * 判断触点是否落在进度条热区内。
+     * 用相对 root 的坐标递归累加，避免窗口坐标与 Activity 坐标不一致。
+     */
+    private boolean hitSeekBar(float x, float y) {
+        if (seekBar == null || seekBar.getVisibility() != View.VISIBLE) return false;
+        if (mode != MODE_MAIN || root == null) return false;
+
+        // 累加 seekBar 相对 root 的偏移
+        float sx = 0, sy = 0;
+        View v = seekBar;
+        while (v != null && v != root) {
+            sx += v.getLeft() - v.getScrollX();
+            sy += v.getTop() - v.getScrollY();
+            Object p = v.getParent();
+            if (!(p instanceof View)) break;
+            v = (View) p;
+        }
+        if (v != root) return false;   // 层级异常，保守返回 false
+
+        int slop = dp(12);
+        return x >= sx - slop && x <= sx + seekBar.getWidth() + slop
+                && y >= sy - slop && y <= sy + seekBar.getHeight() + slop;
+    }
+
+    /** 同时更新背景封面与圆形封面 */
+    private void setCoverToViews(Bitmap b) {
+        if (coverBg != null) coverBg.setCover(b);
+        if (circleCover != null) circleCover.setCover(b);
     }
 
     /** 默认拉 B站 CC 字幕；无则提示用网易云搜索 */

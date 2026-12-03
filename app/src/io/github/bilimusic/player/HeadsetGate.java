@@ -65,6 +65,11 @@ public class HeadsetGate {
 
     public void setListener(Listener l) { listener = l; }
 
+    private android.os.Handler pollHandler;
+    private Runnable pollTask;
+    /** 轮询间隔：广播在部分 ROM 上不触发，靠这个兜底 */
+    private static final long POLL_MS = 3000;
+
     public void start() {
         if (registered) return;
         IntentFilter f = new IntentFilter();
@@ -78,10 +83,38 @@ public class HeadsetGate {
             ctx.registerReceiver(receiver, f);
             registered = true;
         } catch (Exception ignored) {}
+        startPolling();
         refresh();
     }
 
+    /** 定时轮询耳机状态（广播不可靠时的兜底） */
+    private void startPolling() {
+        if (pollHandler != null) return;
+        pollHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+        pollTask = new Runnable() {
+            @Override public void run() {
+                if (!registered) return;
+                try {
+                    // 只在播放中才需要频繁检测
+                    boolean active = listener != null;
+                    if (active) refresh();
+                } catch (Exception ignored) {}
+                if (pollHandler != null) pollHandler.postDelayed(this, POLL_MS);
+            }
+        };
+        pollHandler.postDelayed(pollTask, POLL_MS);
+    }
+
+    private void stopPolling() {
+        if (pollHandler != null) {
+            pollHandler.removeCallbacksAndMessages(null);
+            pollHandler = null;
+            pollTask = null;
+        }
+    }
+
     public void stop() {
+        stopPolling();
         if (registered) {
             try { ctx.unregisterReceiver(receiver); } catch (Exception ignored) {}
             registered = false;
@@ -102,7 +135,10 @@ public class HeadsetGate {
         } else {
             muteSpeaker();
         }
-        if (changed && listener != null) listener.onHeadsetChanged(connected);
+        // 断连时即使 changed=false 也要通知一次（防广播丢失导致漏暂停）
+        if (listener != null && (changed || !connected)) {
+            listener.onHeadsetChanged(connected);
+        }
     }
 
     /**

@@ -89,6 +89,11 @@ public class Prefetcher {
                     if (url != null) {
                         store.downloadAudio(t.bvid, url);
                         store.saveMeta(t.bvid, t.title, t.artist, t.cover, t.durationSec, t.cid);
+                        try {
+                            if (!store.hasCover(t.bvid) && t.cover != null && t.cover.length() > 0) {
+                                store.downloadCover(t.bvid, t.cover);
+                            }
+                        } catch (Exception ignored) {}
                         // 顺带缓存字幕
                         if (!store.hasSub(t.bvid)) {
                             try {

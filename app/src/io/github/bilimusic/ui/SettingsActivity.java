@@ -52,6 +52,16 @@ public class SettingsActivity extends BaseActivity {
 
         add(list, "歌词源", "默认 B站CC字幕\n长按歌词区可搜网易云", null);
 
+        // 播放页样式
+        int theme = PlayerTheme.clamp((int) io.github.bilimusic.util.Prefs
+                .getLong(this, PlayerTheme.PREF_KEY, PlayerTheme.CLASSIC));
+        add(list, "播放页样式",
+                "当前：" + PlayerTheme.name(theme) + "\n" + PlayerTheme.desc(theme)
+                + "\n点此切换（也可长按播放页主页图标）",
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) { pickTheme(); }
+                });
+
         // 耳机门控开关
         boolean gateOn = io.github.bilimusic.util.Prefs
                 .getLong(this, "headset_gate", 1) == 1;
@@ -83,6 +93,29 @@ public class SettingsActivity extends BaseActivity {
         ver.setGravity(Gravity.CENTER);
         ver.setPadding(0, dp(16), 0, 0);
         list.addView(ver, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    /** 选择播放页样式 */
+    private void pickTheme() {
+        final int cur = PlayerTheme.clamp((int) io.github.bilimusic.util.Prefs
+                .getLong(this, PlayerTheme.PREF_KEY, PlayerTheme.CLASSIC));
+        String[] items = new String[PlayerTheme.COUNT];
+        for (int i = 0; i < PlayerTheme.COUNT; i++) {
+            items[i] = (i == cur ? "● " : "○ ") + PlayerTheme.name(i)
+                    + " — " + PlayerTheme.desc(i);
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("播放页样式")
+                .setItems(items, new android.content.DialogInterface.OnClickListener() {
+                    @Override public void onClick(android.content.DialogInterface d, int which) {
+                        io.github.bilimusic.util.Prefs.putLong(
+                                SettingsActivity.this, PlayerTheme.PREF_KEY, which);
+                        Toast.makeText(SettingsActivity.this,
+                                "已切换为：" + PlayerTheme.name(which), Toast.LENGTH_SHORT).show();
+                        recreate();
+                    }
+                })
+                .show();
     }
 
     /** 切换耳机门控 */

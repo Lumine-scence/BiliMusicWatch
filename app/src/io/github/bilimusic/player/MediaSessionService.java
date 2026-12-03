@@ -45,10 +45,20 @@ public class MediaSessionService extends Service implements PlaybackService.List
     @Override public void onCreate() {
         super.onCreate();
         supported = Build.VERSION.SDK_INT >= 21;
-        if (!supported) return;
+
+        // 耳机门控与播放引擎必须在所有 API 上都初始化，
+        // 不能因为 MediaSession 不可用就跳过（否则后台断连不会暂停）
         svc = PlaybackService.get();
-        svc.attach(this);
+        svc.attach(this);          // attach 内部会建 HeadsetGate 并注册广播
         svc.addListener(this);
+
+        if (!supported) {
+            // 低版本：仍然要保活，只是没有 MediaSession
+            createChannel();
+            startForegroundSafe();
+            return;
+        }
+
         initSession();
         createChannel();
         acquireWakeLock();
@@ -227,18 +237,24 @@ public class MediaSessionService extends Service implements PlaybackService.List
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (!supported) return START_NOT_STICKY;
-        if (sSession == null) initSession();
-        // 被系统杀掉后重启，恢复前台身份
+        // 无论 API 版本，重启后都要重新拉起播放引擎与耳机监控
+        if (svc == null) {
+            svc = PlaybackService.get();
+            svc.attach(this);
+            svc.addListener(this);
+        } else {
+            svc.refreshHeadset();
+        }
         startForegroundSafe();
+        if (supported && sSession == null) initSession();
         return START_STICKY;
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
     @Override public void onDestroy() {
-        if (!supported) { super.onDestroy(); return; }
         if (svc != null) svc.removeListener(this);
+        if (!supported) { super.onDestroy(); return; }
         if (sSession != null) {
             sSession.setActive(false);
             sSession.release();
@@ -265,6 +281,7 @@ public class MediaSessionService extends Service implements PlaybackService.List
     @Override public void onTrackChanged(Track t) { if (supported) publish(); }
     @Override public void onStateChanged(boolean playing, boolean preparing) {
         updateWakeLock(playing);
+        if (playing && svc != null) svc.refreshHeadset();
         if (supported) publish();
     }
     @Override public void onProgress(int posMs, int durMs) { /* 不必每 500ms 刷新通知 */ }
